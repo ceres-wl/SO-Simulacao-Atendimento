@@ -124,46 +124,72 @@ void atendente(){
 
     // Não fazer nd se não tiver cliente na fila
     // O busy waiting não é ideal mas não é pra influenciar mt na eficiencia do programa, só vai gastar mais cpu doq precisa as vezes
-    Cliente* c = dequeueCliente(fila);
-    while(c != NULL || recep_finish == 0){
+    Cliente* cAtual = dequeueCliente(fila);
+    Cliente* cAnt = NULL;
+    while(cAtual != NULL || recep_finish == 0){
         // Se a fila estiver vazia mas a recepção ainda estiver ativa não podemos terminar
-        if(c == NULL){
+        if(cAtual == NULL){
             swap_threads(THREAD_RECEP);
 
-            c = dequeueCliente(fila);
+            cAtual = dequeueCliente(fila);
             continue;
         }
 
-        kill(c->PID, SIGCONT);
+        kill(cAtual->PID, SIGCONT);
 
         // Esperando sem_atend abrir
         sem_wait(sem_atend);
         sem_post(sem_atend);
 
-        sem_wait(sem_block);
+        if(cAnt != NULL){
+            sem_wait(sem_block);
 
-        long long tempo_atual = timeInMilliseconds()-tempo_inicio;
-        satisfeitos += (tempo_atual <= c->prazo);
-        atendidos++;
-
-        // Escrever PID do cliente no LNG
-        FILE* lng = fopen("lng.txt", "a");
-        fprintf(lng, "%d\n", c->PID);
-        fclose(lng);
-
-        // Abrir sem_block
-        sem_post(sem_block);
-
-        if(timing_analista == 10){
-            kill(pid_analista, SIGCONT);
-            timing_analista = 0;
+            long long tempo_atual = timeInMilliseconds()-tempo_inicio;
+            satisfeitos += (tempo_atual <= cAnt->prazo);
+            atendidos++;
+    
+            // Escrever PID do cliente no LNG
+            FILE* lng = fopen("lng.txt", "a");
+            fprintf(lng, "%d\n", cAnt->PID);
+            fclose(lng);
+    
+            // Abrir sem_block
+            sem_post(sem_block);
+    
+            if(timing_analista == 10){
+                kill(pid_analista, SIGCONT);
+                timing_analista = 0;
+            }
+            timing_analista++;
+    
+            destroyCliente(cAnt);
         }
-        timing_analista++;
 
-        destroyCliente(c);
-
-        c = dequeueCliente(fila);
+        cAnt = cAtual;
+        cAtual = dequeueCliente(fila);
     }
+
+    sem_wait(sem_block);
+
+    long long tempo_atual = timeInMilliseconds()-tempo_inicio;
+    satisfeitos += (tempo_atual <= cAnt->prazo);
+    atendidos++;
+
+    // Escrever PID do cliente no LNG
+    FILE* lng = fopen("lng.txt", "a");
+    fprintf(lng, "%d\n", cAnt->PID);
+    fclose(lng);
+
+    // Abrir sem_block
+    sem_post(sem_block);
+
+    if(timing_analista == 10){
+        kill(pid_analista, SIGCONT);
+        timing_analista = 0;
+    }
+    timing_analista++;
+
+    destroyCliente(cAnt);
 
     // Caso o timing não tenha permitido o analista de printar tudo, chamar mais uma vez
     kill(pid_analista, SIGCONT);
