@@ -5,6 +5,7 @@
 #include <sys/wait.h>
 #include <semaphore.h>
 #include <fcntl.h>
+#include <errno.h>
 #include "fila.h"
 #include "time.h"
 #include "processo.h"
@@ -105,22 +106,83 @@ void iniciar_timer(int microsegundos) {
     setitimer(ITIMER_REAL, &timer, NULL);
 }
 
+//funcao auxiliar para repetir sem wait quando ele for interrompido
+int esperar_sem(sem_t *sem){
+    int r;
+    do {
+        r = sem_wait(sem);
+    } while (r == -1 && errno == EINTR);
+
+    return r;
+}
+
+//retorna se existe pelo menos 1 pid
+int arquivo_tem_pids(sem_t *sem_block){
+    int pid, resultado = 0;
+
+    if(esperar_sem(sem_block) == -1) return -1;
+
+    FILE *lng = fopen("lng.txt", "r");
+
+    if (lng != NULL) {
+        resultado = (fscanf(lng, "%d", &pid) == 1);
+        fclose(lng);
+    }
+
+    sem_post(sem_block);
+
+    return resultado;
+}
+
+int acordar_analista(sem_t *sem_acorda, sem_t *sem_pronto){
+    if (sem_post(sem_acorda) == -1) return -1;
+    return esperar_sem(sem_pronto);
+}
+
+int esvaziar_arquivo(sem_t *sem_block, sem_t *sem_acorda, sem_t *sem_pronto){
+    int tem_pids;
+    while (1) {
+        tem_pids = arquivo_tem_pids(sem_block);
+        if(tem_pids == -1) return -1;
+        if(tem_pids == 0) break;
+        if(acordar_analista(sem_acorda, sem_pronto) == -1) return -1;
+    }
+    return 0;
+}
+
 void scanner(){
     char input;
     do{
         scanf("%c", &input);
     }while(input != 's');
 
-    kill(pid_analista, SIGCONT);
-    int status;
-    waitpid(pid_analista, &status, WUNTRACED);
+    sem_t *sem_block = sem_open("/sem_block", 0);
+    sem_t *sem_acorda = sem_open("/sem_acorda_analista", 0);
+    sem_t *sem_pronto = sem_open("/sem_analista_pronto", 0);
+
+    if(sem_block == SEM_FAILED || sem_acorda == SEM_FAILED || sem_pronto == SEM_FAILED){
+        perror("Erro ao abrir semaforos do analista");
+        user_finish = 1;
+        return;
+    }
+
+    if(esvaziar_arquivo(sem_block, sem_acorda, sem_pronto) == -1){
+        perror("Erro ao esvaziar LNG");
+    }
+
+    sem_close(sem_block);
+    sem_close(sem_acorda);
+    sem_close(sem_pronto);
 
     user_finish = 1;
 }
 
 void atendente(){
-    sem_t *sem_atend = sem_open("/sem_atend", O_RDWR);
-    sem_t *sem_block = sem_open("/sem_block", O_RDWR);
+    sem_t *sem_atend = sem_open("/sem_atend", 0);
+    sem_t *sem_block = sem_open("/sem_block", 0);
+
+    sem_t *sem_acorda = sem_open("/sem_acorda_analista", 0);
+    sem_t *sem_pronto = sem_open("/sem_analista_pronto", 0);
 
     // Não fazer nd se não tiver cliente na fila
     // O busy waiting não é ideal mas não é pra influenciar mt na eficiencia do programa, só vai gastar mais cpu doq precisa as vezes
@@ -136,55 +198,76 @@ void atendente(){
 
         kill(c->PID, SIGCONT);
 
-        // Esperando sem_atend abrir
-        sem_wait(sem_atend);
+        // Autoriza o cliente iniciar e espera terminar depois
         sem_post(sem_atend);
+        
+        int status;
+        pid_t resultado;
 
-        sem_wait(sem_block);
+        do{
+            resultado = waitpid(c->PID, &status, 0);
+        } while (resultado == -1 && errno == EINTR);
+
+        if (esperar_sem(sem_atend) == -1) {
+            perror("Erro no sem_atend");
+            break;
+        }
 
         long long tempo_atual = timeInMilliseconds()-tempo_inicio;
         satisfeitos += (tempo_atual <= c->prazo);
         atendidos++;
 
         // Escrever PID do cliente no LNG
+        if(esperar_sem(sem_block) == -1){
+            perror("Erro ao bloquear LNG");
+            break;
+        }
+
         FILE* lng = fopen("lng.txt", "a");
+
+        if(lng == NULL){
+            perror("Erro ao abrir LNG");
+            sem_post(sem_block);
+            break;
+        }
+
         fprintf(lng, "%d\n", c->PID);
         fclose(lng);
 
-        // Abrir sem_block
+        // Libera o bloqueio
         sem_post(sem_block);
 
-        if(timing_analista == 10){
-            kill(pid_analista, SIGCONT);
+        timing_analista++;
+        if(timing_analista >= 10){
+            acordar_analista(sem_acorda, sem_pronto);
             timing_analista = 0;
         }
-        timing_analista++;
 
         destroyCliente(c);
 
         c = dequeueCliente(fila);
     }
 
-    // Caso o timing não tenha permitido o analista de printar tudo, chamar mais uma vez
-    kill(pid_analista, SIGCONT);
-    int status;
-    waitpid(pid_analista, &status, WUNTRACED);
+    if(esvaziar_arquivo(sem_block, sem_acorda, sem_pronto) == -1)
+        perror("Erro ao esvaziar LNG");
 
     sem_close(sem_atend);
     sem_close(sem_block);
+    sem_close(sem_acorda);
+    sem_close(sem_pronto);
 }
 
 void recepcao(){   
     iniciar_timer(TIMER_ESCALONADOR_USEC);
 
     // Só a criação dos semáforos, a recepção não usa
-    sem_t* sem_atend = sem_open("/sem_atend", O_CREAT, 0644, 1);
+    sem_t* sem_atend = sem_open("/sem_atend", O_CREAT, 0644, 0);
     if(sem_atend == SEM_FAILED){
         perror("Falha na criação de sem_atend");
         exit(1);
     }
 
-    sem_t* sem_block = sem_open("/sem_block", O_CREAT, 0644, 1);
+    sem_t* sem_block = sem_open("/sem_block", 0);
     if(sem_block == SEM_FAILED){
         perror("Falha na criação de sem_block");
         exit(1);
@@ -198,15 +281,15 @@ void recepcao(){
         }
 
         // Criando o cliente
-        char** argv;
-        char** envp;
-        pid_t pid = create_proc("build/cliente", argv, envp);
+        char *args[] = {"cliente", NULL};
+        char **envi;
+        pid_t pid = create_proc("build/cliente", args, envi);
 
         int status;
         waitpid(pid, &status, WUNTRACED); // Esperar o cliente dar sigstop antes de seguir
 
         // Lendo a demanda do cliente
-        char buff_atend[2];
+        char buff_atend[16];
         FILE* demanda = fopen("demanda.txt", "r");
         fgets(buff_atend, sizeof(buff_atend), demanda);
         int tempo_atendimento = atoi(buff_atend);
@@ -237,7 +320,6 @@ int main(int argc, char** argv) {
     tempo_inicio = timeInMilliseconds();
 
     sem_unlink("/sem_atend");
-    sem_unlink("/sem_block");
 
     if(argc != 3){
         printf("Numero incorreto de argumentos!\n");
