@@ -111,9 +111,9 @@ void scanner(){
         scanf("%c", &input);
     }while(input != 's');
 
-    kill(pid_analista, SIGCONT);
-    int status;
-    waitpid(pid_analista, &status, WUNTRACED);
+    // kill(pid_analista, SIGCONT);
+    // int status;
+    // waitpid(pid_analista, &status, WUNTRACED);
 
     user_finish = 1;
 }

@@ -6,10 +6,6 @@
 #include <unistd.h>
 #include <semaphore.h>
 
-// TODO decidir como vamos ler o pid do analista, podemos ler só no inicio do programa,
-// mas daí tem obrigatoriamente que abrir o analista antes do atendimento
-
-// TODO printar pid num arquivo quando iniciar
 int main(){
     sem_t *sem_block = sem_open("/sem_block", O_RDWR);
 
@@ -46,6 +42,7 @@ int main(){
         // Reescrevendo o resto dos PIDs que não lemos no lng
         // Eu poderia só reabrir o arquivo destruindo ele mas acho q é mais lento
         // ftruncate(lng->_fileno, 0);
+
         fclose(lng);
         lng = fopen("lng.txt", "w");
         
@@ -54,9 +51,6 @@ int main(){
 
         // Jogar os prints logo no terminal antes de continuar
         fflush(stdout);
-
-        // Esse sleep era pra diminuir as chances do 
-        // usleep(20);
 
         fclose(lng);
         sem_post(sem_block);
